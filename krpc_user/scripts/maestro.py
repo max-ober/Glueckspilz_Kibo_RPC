@@ -2,6 +2,7 @@
 import rospy
 import subprocess
 import actionlib
+import math
 from copy import deepcopy
 from geometry_msgs.msg import Pose
 from platform_msgs.msg import UserLogic
@@ -19,7 +20,15 @@ from pathfinder import solve_tsp
 from reporter import pass_checkpoint, send_final_report
 
 
-
+def position_level(cp, pose):
+    p = cp['position']
+    d = math.sqrt((pose.position.x - p[0])**2 +
+                (pose.position.y - p[1])**2 +
+                (pose.position.z - p[2])**2)
+    for band in sorted(cp['score_bands'], key=lambda b: b['radius']):
+        if d <= band['radius']:
+            return band['level'], d
+    return 0, d
 
 class Maestro:
     def __init__(self):
@@ -123,6 +132,8 @@ class Maestro:
 
             rospy.loginfo("Moving to checkpoint %s", checkpoint_id)
 
+            cp_start = rospy.Time.now() # timer for time spend at checkpoint
+
             mover.send_goal(goal)
 
             # wait until move is finished
@@ -145,25 +156,41 @@ class Maestro:
                 result.distance
             )
 
+            pos_lvl, pos_dist = position_level(checkpoint, result.position)
+
 
             # Report the checkpoint; retry a bounded number of times, each time 
             passed = False
             retries = 0
+            hold_total = 0.0
+            sever_msg = ''
             while not passed and retries < max_pass_retries:
                 # ---===--- o.o
                 # TODO: look at aruco (Ming)
                 # ---===---
 
                 # Hold position for at least 1s or 0.5s when retrying
-                if retries == 0: t = hold_time
-                else: t = retry_hold # holding a little longer
+                t = hold_time if retries == 0 else retry_hold
+                t0 = rospy.Time.now()
+
                 if not self.__hold_position(t):
                     return
-                        
-                passed = pass_checkpoint(checkpoint_id, self.__checkpoint_client)
-                if not passed: 
-                    rospy.logwarn("Checkpoint %s not passed, retry %d/%d", checkpoint_id, retries, max_pass_retries)
+                
+                hold_total += (rospy.Time.now() - t0).to_sec()
+                passed, server_msg = pass_checkpoint(checkpoint_id, self.__checkpoint_client)
+                if not passed:
+                    rospy.logwarn("Checkpoint %s not passed, retry %d/%d",
+                                checkpoint_id, retries + 1, max_pass_retries)
                 retries += 1
+            
+            restarts = max(0, retries - 1)
+
+            rospy.loginfo(
+                'CP %s | passed=%s | travel=%.2fs settle=%.2fs hold=%.2fs | '
+                'restarts=%d | level(pos, est.)=%d (d=%.3fm) | total=%.2fs | msg=%s',
+                checkpoint_id, passed, result.travel_time, result.settle_time, hold_total,
+                restarts, pos_lvl, pos_dist,
+                (rospy.Time.now() - cp_start).to_sec(), server_msg)
 
             if not passed:
                 rospy.logwarn("Failed checkpoint %s", checkpoint_id)
@@ -174,7 +201,6 @@ class Maestro:
         result = send_final_report(self.__mission_finished_service)
         if result: rospy.loginfo(f"Successfully finished the mission!")
         else: rospy.logwarn("Mission did not finish successfully")
-
 
     def __callback_start(self, msg):
             if self.__started:
@@ -239,7 +265,6 @@ class Maestro:
         res = self.__mission_start()
         rospy.loginfo('mission_start result: success=%s message=%s', res.success, res.message)
         return res.success
-
     
 
 def summon_maestro():

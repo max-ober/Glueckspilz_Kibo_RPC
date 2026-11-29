@@ -78,12 +78,14 @@ class Mover:
         pose = self.__get_pose()
         return -1.0 if pose is None else self.__distance(pose, target)
 
-    def __finish(self, success, target, preempted=False):
+    def __finish(self, success, target, preempted=False, travel=0.0, settle=0.0):
         result = move_to_targetResult()
         result.success = success
         result.distance = self.__current_distance(target)
         pose = self.__get_pose()
         result.position = pose if pose is not None else Pose()
+        result.travel_time = travel
+        result.settle_time = settle
         if preempted:
             self.__server.set_preempted(result)
         elif success:
@@ -121,17 +123,23 @@ class Mover:
                 return
 
             if self.__ctl.wait_for_result(rospy.Duration(0.1)):
+                travel = (rospy.Time.now() - start).to_sec()
                 res = self.__ctl.get_result()
                 ok = res is not None and res.type == CtlCommandResult.TERMINATE_SUCCESS
-                code = None if res is None else res.type
-                rospy.loginfo('mover: ctl result code=%s success=%s state=%s',
-                            code, ok, self.__ctl_state)
-                held = self.__wait_for_hold()
-                rospy.loginfo('mover: after wait, held=%s state=%s', held, self.__ctl_state)
-                if ok and not self.__wait_for_hold():
+                rospy.loginfo('mover: ctl result code=%s ok=%s state=%s',
+                  None if res is None else res.type, ok, self.__ctl_state)
+
+                t0 = rospy.Time.now()
+                held = self.__wait_for_hold() if ok else False
+                settle = (rospy.Time.now() - t0).to_sec()
+
+                rospy.loginfo('mover: after wait, held=%s state=%s settle=%.2fs',
+                  held, self.__ctl_state, settle)
+
+                if ok and not held:
                     rospy.logwarn('mover: no KEEP_POSE/STOP_MOVING after success (state=%s)',
                                 self.__ctl_state)
-                self.__finish(ok, target)
+                self.__finish(ok, target, travel=travel, settle=settle)
                 return
 
             if (rospy.Time.now() - start).to_sec() > self.__timeout:

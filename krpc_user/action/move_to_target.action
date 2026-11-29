@@ -5,6 +5,8 @@ geometry_msgs/Pose target
 bool success
 float32 distance
 geometry_msgs/Pose position
+float32 travel_time
+float32 settle_time
 ---
 # Feedback
 float32 distance
