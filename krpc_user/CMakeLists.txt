@@ -143,6 +143,7 @@ catkin_install_python(PROGRAMS
   scripts/maestro.py
   scripts/mover.py
   scripts/pathfinder.py
+  scripts/reporter.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 
