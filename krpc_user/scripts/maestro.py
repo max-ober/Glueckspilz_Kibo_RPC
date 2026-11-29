@@ -48,6 +48,10 @@ class Maestro:
         self.__command = actionlib.SimpleActionClient('/ctl/command', CtlCommandAction)
         self.__checkpoint_client = actionlib.SimpleActionClient('/event/checkpoint_passed', CheckpointPassedAction)
         
+        # === Timer for finishing mission when time runs out ===
+        self.__mission_limit = 300.0   # s, Rulebook
+        self.__reserve = rospy.get_param('~time_reserve', 10.0)  # s Reserve fürs Abschlussreport
+        self.__t_start = None
         
         self.__started = False
         self.__action_active = False
@@ -69,6 +73,8 @@ class Maestro:
     def run(self, msg):
         if not self.__notify_mission_start():
             return
+
+        self.__t_start = rospy.Time.now() # track mission time
 
         # Rulebook: all 3 conditions must hold for 1 s. Add a small margin
         # for settling and for the judge's timer start.
@@ -112,6 +118,9 @@ class Maestro:
         # follow calculated path to traverse all checkpoints
         for checkpoint_id in path:
 
+            if self.__out_of_time():
+                rospy.logwarn("Out of time (left=%.1fs), skipping rest of route", self.__time_left())
+                break
             
             checkpoint = self.cp_dict[checkpoint_id]
 
@@ -134,10 +143,26 @@ class Maestro:
 
             cp_start = rospy.Time.now() # timer for time spend at checkpoint
 
+            move_start = rospy.Time.now()
             mover.send_goal(goal)
 
-            # wait until move is finished
-            finished = mover.wait_for_result(rospy.Duration(90))
+            finished = False
+            aborted_for_time = False
+            while not rospy.is_shutdown():
+                if mover.wait_for_result(rospy.Duration(0.2)):
+                    finished = True
+                    break
+                if self.__out_of_time():
+                    rospy.logwarn("Out of time during move to %s, cancelling", checkpoint_id)
+                    mover.cancel_goal()
+                    mover.wait_for_result(rospy.Duration(3.0))
+                    aborted_for_time = True
+                    break
+                if (rospy.Time.now() - move_start).to_sec() > 90:   
+                    break
+
+            if aborted_for_time:
+                break          
 
             if not finished:
                 rospy.logerr("Movement timed out at checkpoint %s", checkpoint_id)
@@ -163,8 +188,8 @@ class Maestro:
             passed = False
             retries = 0
             hold_total = 0.0
-            sever_msg = ''
-            while not passed and retries < max_pass_retries:
+            server_msg = ''
+            while not passed and retries < max_pass_retries and not self.__out_of_time():
                 # ---===--- o.o
                 # TODO: look at aruco (Ming)
                 # ---===---
@@ -197,7 +222,7 @@ class Maestro:
                 continue
             rospy.loginfo("Checkpoint %s passed", checkpoint_id)
 
-        rospy.loginfo("All checkpoints completed, sending final report")
+        rospy.loginfo("Route finished, sending final report")
         result = send_final_report(self.__mission_finished_service)
         if result: rospy.loginfo(f"Successfully finished the mission!")
         else: rospy.logwarn("Mission did not finish successfully")
@@ -265,6 +290,15 @@ class Maestro:
         res = self.__mission_start()
         rospy.loginfo('mission_start result: success=%s message=%s', res.success, res.message)
         return res.success
+
+    def __elapsed(self):
+        return (rospy.Time.now() - self.__t_start).to_sec()
+
+    def __time_left(self):
+        return self.__mission_limit - self.__elapsed()
+
+    def __out_of_time(self):
+        return self.__time_left() <= self.__reserve
     
 
 def summon_maestro():
