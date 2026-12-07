@@ -6,13 +6,31 @@ from typing import List, Tuple, Dict
 if __name__ == '__main__':
     from random import randint
     from timeit import default_timer as timer
-def solve_tsp(p: List[Dict], s: Dict, t: Dict) -> Tuple[float, List[int]]:
-#def solve_tsp(p, s, t):
+
+def angle(q1, q2) -> float:
+    dot = abs(sum(a * b for a, b in zip(q1, q2)))
+    return 2.0 * np.arccos(min(1.0, dot))   # rad
+ 
+ 
+class CostModel:
+    def __init__(self, t=None, r=None, combine=None):
+        self.t = t or (lambda d: 1.0 * d)        # s pro m (Startannahme: linear)
+        self.r = r or (lambda th: 1.0 * th)      # s pro rad (Startannahme: linear)
+        self.combine = combine or (lambda tt, rr: tt + rr)  # später z.B. max
+ 
+    def leg(self, p1, p2) -> float:
+        d = dist(p1, p2)
+        th = angle(p1["attitude"]["quaternion"], p2["attitude"]["quaternion"])
+        return self.combine(self.t(d), self.r(th))
+
+def solve_tsp(p: List[Dict], s: Dict, t: Dict, model: CostModel = None) -> Tuple[float, List[int]]:
+    model = model or CostModel()
+
     all_nodes = deepcopy(p)
     all_nodes.insert(0, s)
     all_nodes.append(t)
     n = len(all_nodes)
-    m = create_dist_matrix(all_nodes)
+    m = create_dist_matrix(all_nodes, model)
 
     #Held-Karp
     #heavily modified version of https://github.com/carl-olin/held-karp/blob/master/held-karp.py
@@ -54,14 +72,14 @@ def solve_tsp(p: List[Dict], s: Dict, t: Dict) -> Tuple[float, List[int]]:
 
     return distance, id_path
 
-def create_dist_matrix(p: List[Dict]) -> np.matrix:
+def create_dist_matrix(p: List[Dict], model: CostModel) -> np.matrix:
     n = len(p)
     m = np.matrix(np.zeros([n, n]))
     for i in range(n):
         for j in range(n):
             if i == j: continue #distance to same point is 0 and we inited the matrix to be 0
             if i == n - 1 and j == 0: continue #make distance from end to start 0 so it has to end there
-            else: m[i, j] = dist(p[i], p[j])
+            else: m[i, j] = model.leg(p[i], p[j])
 
     return m
 
@@ -77,8 +95,11 @@ if __name__ == '__main__':
     s, t = None, None
     for i in range(num_nodes):
         random_pos = [randint(0, 100), randint(0, 100), randint(0, 100)]
+        q = np.random.randn(4)
+        q = (q / np.linalg.norm(q)).tolist()
         node = {
             "position": random_pos,
+            "attitude": {"quaternion": q},
             "checkpoint_id": i
         }
         if i == 0: s = node

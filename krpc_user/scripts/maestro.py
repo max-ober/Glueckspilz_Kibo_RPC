@@ -50,7 +50,7 @@ class Maestro:
         
         # === Timer for finishing mission when time runs out ===
         self.__mission_limit = 300.0   # s, Rulebook
-        self.__reserve = rospy.get_param('~time_reserve', 10.0)  # s Reserve fürs Abschlussreport
+        self.__reserve = rospy.get_param('~time_reserve', 10.0)  # time margin in s for final report
         self.__t_start = None
         
         self.__started = False
