@@ -13,11 +13,14 @@ from platform_msgs.srv import StopProcessingUserNode, StopProcessingUserNodeResp
 from ib2_msgs.msg import CtlCommandAction, CtlCommandGoal, CtlCommandResult, CtlStatusType
 from krpc_user.msg import move_to_targetAction, move_to_targetGoal
 from krpc_ib2_msgs.msg import CheckpointPassedAction
+
 import json
 from typing import List, Tuple, Dict
 
 from pathfinder import solve_tsp
 from reporter import pass_checkpoint, send_final_report
+
+from speedtest import run_speed_test
 
 
 def position_level(cp, pose):
@@ -113,6 +116,12 @@ class Maestro:
 
         if not mover.wait_for_server(rospy.Duration(30)):
             rospy.logerr("MoveToTarget Action Server not available")
+            return
+
+        # check if we are in speedtest mode
+        speed_test = rospy.get_param("~speed_test", False)
+        if speed_test:
+            run_speed_test(mover)
             return
 
         # follow calculated path to traverse all checkpoints
