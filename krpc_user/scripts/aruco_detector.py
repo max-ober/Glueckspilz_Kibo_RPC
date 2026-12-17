@@ -1,282 +1,329 @@
 #!/usr/bin/env python2
-# -*- coding: utf-8 -*-
+from __future__ import print_function
+
+import json
+import math
+import threading
+from collections import deque
 
 import rospy
-import cv2
-import numpy as np
+import tf
 
-from sensor_msgs.msg import Image
-from cv_bridge import CvBridge, CvBridgeError
-from geometry_msgs.msg import Pose
-from krpc_user.msg import MarkerDetection
-from krpc_user.msg import MarkerDetectionArray
-from tf.transformations import quaternion_from_matrix
+from ib2_msgs.msg import Navigation
+from krpc_user.msg import MarkerDetectionArray, MarkerPose
 
 
-class ArucoDetector:
+class Observer(object):
 
     def __init__(self):
-        rospy.init_node('aruco_detector')
+        # ROS parameters
+        self.nav_topic = rospy.get_param(
+            '~navigation_topic', '/sensor_fusion/navigation')
+        self.detection_topic = rospy.get_param(
+            '~detection_topic', '/aruco_detections')
 
-        # Camera calibration from the simulator CameraInfo
-        self.camera_matrix = np.array([
-            [476.7030836014194, 0.0, 400.5],
-            [0.0, 476.7030836014194, 400.5],
-            [0.0, 0.0, 1.0]
-        ], dtype=np.float64)
+        self.gt_path = rospy.get_param(
+            '~ground_truth',
+            '/tmp/share/logs/latest/cheat_sheet.json')
 
-        self.dist_coeffs = np.zeros((5, 1), dtype=np.float64)
+        self.max_time_diff = rospy.get_param(
+            '~max_time_difference', 0.05)
 
-        # Kibo-RPC target marker configuration
-        self.marker_length = 0.1134
-        self.valid_ids = range(1, 13)
+        self.max_reprojection_error = rospy.get_param(
+            '~max_reprojection_error', 1.0)
 
-        # OpenCV 3.2 ArUco API
-        self.dictionary = cv2.aruco.getPredefinedDictionary(
-            cv2.aruco.DICT_4X4_50
+        self.buffer_duration = rospy.get_param(
+            '~navigation_buffer_duration', 5.0)
+
+        # Camera position relative to Body, in metres.
+        self.camera_offset = (0.14, 0.0, 0.0)
+
+        # Navigation numeric pose is interpreted in DS coordinates.
+        # Its frame_id currently incorrectly reports "iss_body".
+        self.navigation_frame_assumption = "DS"
+
+        self.nav_buffer = deque()
+        self.lock = threading.Lock()
+        self.count = 0
+
+        self.checkpoints = self.load_ground_truth(self.gt_path)
+
+        self.marker_pose_pub = rospy.Publisher(
+            '/observer/marker_pose',
+            MarkerPose,
+            queue_size=20
         )
-        self.parameters = cv2.aruco.DetectorParameters_create()
 
-        self.bridge = CvBridge()
+        rospy.Subscriber(
+            self.nav_topic,
+            Navigation,
+            self.navigation_callback,
+            queue_size=500
+        )
 
-        # Publisher: Marker detection results
-        self.publisher = rospy.Publisher(
-            '/aruco_detections',
+        rospy.Subscriber(
+            self.detection_topic,
             MarkerDetectionArray,
-            queue_size=10
+            self.detection_callback,
+            queue_size=20
         )
 
-        # Publisher: Annotated camera image
-        self.image_publisher = rospy.Publisher(
-            '/aruco_detections/image',
-            Image,
-            queue_size=1
+        rospy.loginfo("Observer v1 started.")
+        rospy.loginfo("Navigation topic: %s", self.nav_topic)
+        rospy.loginfo("Detection topic: %s", self.detection_topic)
+        rospy.loginfo("Ground truth: %s", self.gt_path)
+        rospy.loginfo("Loaded %d checkpoints.", len(self.checkpoints))
+        rospy.loginfo("Coordinate assumption: Navigation numeric pose = DS")
+        rospy.loginfo("Camera offset in Body: %s", str(self.camera_offset))
+        rospy.loginfo(
+            "Maximum timestamp difference: %.3f s",
+            self.max_time_diff
         )
 
-        # Subscriber: Main camera
-        self.image_subscriber = rospy.Subscriber(
-            '/camera_main/image_raw',
-            Image,
-            self.image_callback,
-            queue_size=1
-        )
+    def load_ground_truth(self, path):
+        with open(path, 'r') as f:
+            data = json.load(f)
 
-        rospy.loginfo("ArUco detector started.")
-        rospy.loginfo("Dictionary: DICT_4X4_50")
-        rospy.loginfo("Valid marker IDs: 1-12")
-        rospy.loginfo("Marker size: %.3f m", self.marker_length)
+        checkpoints = {}
 
-    def get_object_points(self):
-        half = self.marker_length / 2.0
+        for cp in data.get('Checkpoints', []):
+            marker_id = int(cp['checkpointid'])
 
-        # Corresponding to detected corner order:
-        # top-left, top-right, bottom-right, bottom-left
-        return np.array([
-            [-half,  half, 0.0],
-            [ half,  half, 0.0],
-            [ half, -half, 0.0],
-            [-half, -half, 0.0]
-        ], dtype=np.float64)
+            marker_pose = cp.get('marker_pose')
+            if marker_pose is None:
+                rospy.logwarn(
+                    "Checkpoint %d has no marker_pose.", marker_id)
+                continue
 
-    def estimate_pose(self, corners):
-        object_points = self.get_object_points()
+            position = marker_pose['position']
 
-        image_points = corners.reshape((4, 2)).astype(np.float64)
+            checkpoints[marker_id] = {
+                'position': tuple(float(x) for x in position),
+                'checkpoint_position': tuple(
+                    float(x) for x in cp['position']),
+                'attitude': cp.get('attitude', {})
+            }
 
-        success, rvec, tvec = cv2.solvePnP(
-            object_points,
-            image_points,
-            self.camera_matrix,
-            self.dist_coeffs,
-            flags=cv2.SOLVEPNP_ITERATIVE
-        )
+        return checkpoints
 
-        if not success:
-            return None
+    def navigation_callback(self, msg):
+        stamp = msg.pose.header.stamp
 
-        # Calculate reprojection error
-        projected, _ = cv2.projectPoints(
-            object_points,
-            rvec,
-            tvec,
-            self.camera_matrix,
-            self.dist_coeffs
-        )
-
-        projected = projected.reshape((4, 2))
-        errors = np.linalg.norm(
-            projected - image_points,
-            axis=1
-        )
-        reprojection_error = float(np.mean(errors))
-
-        # Rotation vector -> rotation matrix
-        rotation_matrix, _ = cv2.Rodrigues(rvec)
-
-        transform = np.eye(4)
-        transform[:3, :3] = rotation_matrix
-
-        quaternion = quaternion_from_matrix(transform)
-
-        pose = Pose()
-        pose.position.x = float(tvec[0][0])
-        pose.position.y = float(tvec[1][0])
-        pose.position.z = float(tvec[2][0])
-
-        pose.orientation.x = float(quaternion[0])
-        pose.orientation.y = float(quaternion[1])
-        pose.orientation.z = float(quaternion[2])
-        pose.orientation.w = float(quaternion[3])
-
-        return pose, reprojection_error
-
-    def image_callback(self, msg):
-
-        # Convert ROS image to OpenCV image
-        try:
-            gray = self.bridge.imgmsg_to_cv2(
-                msg,
-                desired_encoding='mono8'
-            )
-
-            # Convert grayscale to BGR for visualization
-            display_image = cv2.cvtColor(
-                gray,
-                cv2.COLOR_GRAY2BGR
-            )
-
-        except CvBridgeError as error:
-            rospy.logerr("Image conversion failed: %s", str(error))
+        if stamp == rospy.Time():
             return
 
-        # Detect ArUco markers
-        corners, ids, rejected = cv2.aruco.detectMarkers(
-            gray,
-            self.dictionary,
-            parameters=self.parameters
+        pose = msg.pose.pose
+
+        entry = {
+            'stamp': stamp,
+            'position': (
+                pose.position.x,
+                pose.position.y,
+                pose.position.z
+            ),
+            'orientation': (
+                pose.orientation.x,
+                pose.orientation.y,
+                pose.orientation.z,
+                pose.orientation.w
+            ),
+            'frame_id': msg.pose.header.frame_id
+        }
+
+        with self.lock:
+            self.nav_buffer.append(entry)
+
+            newest_time = stamp.to_sec()
+
+            while self.nav_buffer:
+                oldest_time = self.nav_buffer[0]['stamp'].to_sec()
+
+                if newest_time - oldest_time > self.buffer_duration:
+                    self.nav_buffer.popleft()
+                else:
+                    break
+
+    def find_navigation(self, detection_stamp):
+        target_time = detection_stamp.to_sec()
+
+        with self.lock:
+            if not self.nav_buffer:
+                return None, None
+
+            best = min(
+                self.nav_buffer,
+                key=lambda item: abs(
+                    item['stamp'].to_sec() - target_time)
+            )
+
+        dt = abs(best['stamp'].to_sec() - target_time)
+
+        if dt > self.max_time_diff:
+            return None, dt
+
+        return best, dt
+
+    def rotate_vector(self, quaternion, vector):
+        rotation = tf.transformations.quaternion_matrix(quaternion)
+
+        result = rotation[0:3, 0:3].dot(vector)
+
+        return (
+            result[0],
+            result[1],
+            result[2]
         )
 
-        result = MarkerDetectionArray()
-        result.header = msg.header
+    def calculate_marker_ds_position(self, nav, marker_camera):
+        # Camera -> Body.
+        marker_body = (
+            self.camera_offset[0] + marker_camera[0],
+            self.camera_offset[1] + marker_camera[1],
+            self.camera_offset[2] + marker_camera[2]
+        )
 
-        if ids is not None:
-            for i, marker_id in enumerate(ids.flatten()):
+        # Body -> DS.
+        marker_offset_ds = self.rotate_vector(
+            nav['orientation'],
+            marker_body
+        )
 
-                if int(marker_id) not in self.valid_ids:
-                    continue
+        # Relative position -> absolute DS position.
+        return (
+            nav['position'][0] + marker_offset_ds[0],
+            nav['position'][1] + marker_offset_ds[1],
+            nav['position'][2] + marker_offset_ds[2]
+        )
 
-                marker_corners = corners[i].reshape(
-                    (4, 2)
-                ).astype(int)
+    def position_error(self, estimated, ground_truth):
+        error = tuple(
+            estimated[i] - ground_truth[i]
+            for i in range(3)
+        )
 
-                # Draw green bounding box
-                cv2.polylines(
-                    display_image,
-                    [marker_corners],
-                    True,
-                    (0, 255, 0),
-                    2
-                )
+        distance = math.sqrt(sum(x * x for x in error))
 
-                # Estimate marker pose
-                estimate = self.estimate_pose(corners[i])
+        return error, distance
 
-                if estimate is None:
-                    continue
+    def detection_callback(self, msg):
+        if not msg.detections:
+            return
 
-                pose, reprojection_error = estimate
+        detection_stamp = msg.header.stamp
 
-                # Create ROS detection message
-                detection = MarkerDetection()
-                detection.marker_id = int(marker_id)
-                detection.pose = pose
-                detection.reprojection_error = reprojection_error
+        nav, time_diff = self.find_navigation(detection_stamp)
 
-                result.detections.append(detection)
-
-                x = int(marker_corners[0][0])
-                y = int(marker_corners[0][1])
-
-                # Draw marker ID in yellow
-                cv2.putText(
-                    display_image,
-                    "ID: %d" % int(marker_id),
-                    (x, max(y - 25, 20)),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.6,
-                    (0, 255, 255),
-                    2
-                )
-
-                # Draw XYZ coordinates in white
-                position_text = "X: %.2f Y: %.2f Z: %.2f m" % (
-                    pose.position.x,
-                    pose.position.y,
-                    pose.position.z
-                )
-
-                cv2.putText(
-                    display_image,
-                    position_text,
-                    (x, min(
-                        y + 25,
-                        display_image.shape[0] - 10
-                    )),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.45,
-                    (255, 255, 255),
-                    1
-                )
-
-                # Draw reprojection error
-                error_text = "Error: %.3f px" % reprojection_error
-
-                cv2.putText(
-                    display_image,
-                    error_text,
-                    (x, min(
-                        y + 45,
-                        display_image.shape[0] - 10
-                    )),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.45,
-                    (255, 255, 255),
-                    1
-                )
-
-                rospy.loginfo(
-                    "Marker %d | XYZ: (%.3f, %.3f, %.3f) m | "
-                    "Reprojection error: %.3f px",
-                    int(marker_id),
-                    pose.position.x,
-                    pose.position.y,
-                    pose.position.z,
-                    reprojection_error
-                )
-
-        # Publish detection messages
-        self.publisher.publish(result)
-
-        # Publish annotated image
-        try:
-            image_msg = self.bridge.cv2_to_imgmsg(
-                display_image,
-                encoding='bgr8'
+        if nav is None:
+            rospy.logwarn_throttle(
+                3.0,
+                "No synchronized Navigation. Time difference: %s"
+                % str(time_diff)
             )
-            image_msg.header = msg.header
-            self.image_publisher.publish(image_msg)
+            return
 
-        except CvBridgeError as error:
-            rospy.logerr(
-                "Annotated image publishing failed: %s",
-                str(error)
+        if msg.header.frame_id != 'cameraF_link':
+            rospy.logwarn_throttle(
+                3.0,
+                "Unexpected detection frame: %s" % msg.header.frame_id
+            )
+            return
+
+        for det in msg.detections:
+            marker_id = int(det.marker_id)
+
+            if marker_id not in self.checkpoints:
+                continue
+
+            reprojection = float(det.reprojection_error)
+
+            if math.isnan(reprojection) or math.isinf(reprojection):
+                continue
+
+            if reprojection > self.max_reprojection_error:
+                continue
+
+            marker_camera = (
+                det.pose.position.x,
+                det.pose.position.y,
+                det.pose.position.z
+            )
+
+            marker_estimated_ds = self.calculate_marker_ds_position(
+                nav, marker_camera
+            )
+
+            # Transform marker orientation from cameraF to DS.
+            marker_camera_orientation = (
+                det.pose.orientation.x,
+                det.pose.orientation.y,
+                det.pose.orientation.z,
+                det.pose.orientation.w
+            )
+
+            marker_ds_orientation = tf.transformations.quaternion_multiply(
+                nav['orientation'],
+                marker_camera_orientation
+            )
+
+            # Construct and publish global marker pose.
+            marker_pose_msg = MarkerPose()
+            marker_pose_msg.header.stamp = detection_stamp
+            marker_pose_msg.header.frame_id = 'DS'
+            marker_pose_msg.marker_id = marker_id
+
+            marker_pose_msg.pose.position.x = marker_estimated_ds[0]
+            marker_pose_msg.pose.position.y = marker_estimated_ds[1]
+            marker_pose_msg.pose.position.z = marker_estimated_ds[2]
+
+            marker_pose_msg.pose.orientation.x = marker_ds_orientation[0]
+            marker_pose_msg.pose.orientation.y = marker_ds_orientation[1]
+            marker_pose_msg.pose.orientation.z = marker_ds_orientation[2]
+            marker_pose_msg.pose.orientation.w = marker_ds_orientation[3]
+
+            marker_pose_msg.reprojection_error = reprojection
+
+            self.marker_pose_pub.publish(marker_pose_msg)
+
+            marker_ground_truth_ds = self.checkpoints[
+                marker_id]['position']
+
+            error_vector, error_distance = self.position_error(
+                marker_estimated_ds,
+                marker_ground_truth_ds
+            )
+
+            self.count += 1
+
+            rospy.loginfo(
+                "Observer #%d | Marker %d | "
+                "Estimated DS: [%.4f, %.4f, %.4f] | "
+                "GT DS: [%.4f, %.4f, %.4f] | "
+                "Error: %.4f m | "
+                "Reprojection: %.3f px | "
+                "Time diff: %.2f ms",
+                self.count,
+                marker_id,
+                marker_estimated_ds[0],
+                marker_estimated_ds[1],
+                marker_estimated_ds[2],
+                marker_ground_truth_ds[0],
+                marker_ground_truth_ds[1],
+                marker_ground_truth_ds[2],
+                error_distance,
+                reprojection,
+                time_diff * 1000.0
             )
 
 
 if __name__ == '__main__':
+    rospy.init_node('observer')
+
     try:
-        detector = ArucoDetector()
+        Observer()
         rospy.spin()
 
     except rospy.ROSInterruptException:
         pass
+    except Exception as e:
+        rospy.logfatal("Observer initialization failed: %s", str(e))
+        raise
