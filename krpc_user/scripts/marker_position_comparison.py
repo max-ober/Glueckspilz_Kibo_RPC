@@ -40,7 +40,18 @@ def transform_point(t, q, p):
     m[0:3, 3] = t
     out = m.dot([p[0], p[1], p[2], 1.0])
     return (out[0], out[1], out[2])
+def opencv_to_gazebo_camera(p):
+    """
+    Convert OpenCV optical coordinates to Gazebo camera coordinates.
 
+    OpenCV:
+        X right, Y down, Z forward
+
+    Gazebo camera:
+        X forward, Y left, Z up
+    """
+    x, y, z = p
+    return (z, -x, -y)
 
 def length3(v):
     return math.sqrt(sum(x*x for x in v))
@@ -57,17 +68,19 @@ class ComparisonNode(object):
 
     def lookup(self, target, source, stamp):
         try:
-            self.listener.waitForTransform(target, source, stamp,
-                                            rospy.Duration(0.5))
+            self.listener.waitForTransform(
+                target, source, stamp, rospy.Duration(1.0)
+            )
             return self.listener.lookupTransform(target, source, stamp)
+
         except (tf.LookupException, tf.ConnectivityException,
-                tf.ExtrapolationException):
+                tf.ExtrapolationException) as e:
             rospy.logwarn_throttle(
-                5.0, "Timestamped TF unavailable; falling back to latest TF. "
-                     "Error values may be time-misaligned.")
-            self.listener.waitForTransform(target, source, rospy.Time(0),
-                                            rospy.Duration(0.5))
-            return self.listener.lookupTransform(target, source, rospy.Time(0))
+                3.0,
+                "Timestamped TF unavailable. Skipping measurement: %s"
+                % str(e)
+            )
+            raise
 
     def callback(self, msg):
         if not msg.detections:
@@ -92,21 +105,58 @@ class ComparisonNode(object):
                 rospy.logerr_throttle(3.0, "Cannot read detection pose: %s" % str(e))
                 continue
 
+            # Ground truth position in body frame
             p_gt = transform_point(t_bi, q_bi, MARKER_POS_ISS[mid])
-            p_vis = transform_point(t_bc, q_bc, p_cam)
-            err = tuple(p_vis[i] - p_gt[i] for i in range(3))
+
+            # Original vision estimate (without coordinate conversion)
+            p_vis_original = transform_point(t_bc, q_bc, p_cam)
+
+            # Convert OpenCV coordinates to Gazebo camera coordinates
+            p_cam_converted = opencv_to_gazebo_camera(p_cam)
+
+            # Converted vision estimate
+            p_vis_converted = transform_point(
+                t_bc, q_bc, p_cam_converted
+            )
+
+            # Calculate position errors
+            err_original = tuple(
+                p_vis_original[i] - p_gt[i] for i in range(3)
+            )
+
+            err_converted = tuple(
+                p_vis_converted[i] - p_gt[i] for i in range(3)
+            )
+
+            error_original = length3(err_original)
+            error_converted = length3(err_converted)
+
             self.count += 1
             reproj = getattr(det, 'reprojection_error', float('nan'))
 
             print("")
             print("=" * 66)
-            print("Detection #%d | marker ID %d | stamp %.6f" %
-                  (self.count, mid, stamp.to_sec()))
-            print("Ground truth (body) : [% .4f, % .4f, % .4f] m" % p_gt)
-            print("Vision estimate(body): [% .4f, % .4f, % .4f] m" % p_vis)
-            print("Error (vision - GT)  : [% .4f, % .4f, % .4f] m" % err)
-            print("Position error norm  : %.4f m" % length3(err))
-            print("Reprojection error   : %s" % str(reproj))
+            print("Detection #%d | Marker ID %d | stamp %.6f" %
+                (self.count, mid, stamp.to_sec()))
+
+            print("Ground truth (body): [%.4f, %.4f, %.4f] m" % p_gt)
+
+            print("Original vision (body): [%.4f, %.4f, %.4f] m" %
+                p_vis_original)
+
+            print("Converted vision (body): [%.4f, %.4f, %.4f] m" %
+                p_vis_converted)
+
+            print("Original error vector: [%.4f, %.4f, %.4f] m" %
+                err_original)
+
+            print("Converted error vector: [%.4f, %.4f, %.4f] m" %
+                err_converted)
+
+            print("Original position error:  %.4f m" % error_original)
+            print("Converted position error: %.4f m" % error_converted)
+
+            print("Reprojection error: %.5f px" % reproj)
             print("=" * 66)
 
 
