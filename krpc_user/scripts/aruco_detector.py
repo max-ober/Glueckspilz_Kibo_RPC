@@ -485,7 +485,8 @@ class ArucoDetector:
                     1
                 )
 
-                rospy.loginfo(
+                rospy.loginfo_throttle(
+                    2.0,
                     "Marker %d | XYZ: (%.3f, %.3f, %.3f) m | "
                     "Reprojection error: %.3f px",
                     int(marker_id),
@@ -493,6 +494,7 @@ class ArucoDetector:
                     pose.position.y,
                     pose.position.z,
                     reprojection_error
+                )
                 )
 
         # ------------------------------------------
