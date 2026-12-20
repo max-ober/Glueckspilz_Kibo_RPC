@@ -59,10 +59,18 @@ generate_messages(
 
 catkin_package(
   CATKIN_DEPENDS
-    message_runtime
-    actionlib_msgs
+    ib2_msgs
+    krpc_ib2_msgs
+    platform_msgs
+    roscpp
+    rospy
     geometry_msgs
     std_msgs
+    sensor_msgs
+    actionlib
+    actionlib_msgs
+    message_runtime
+    tf
 )
 
 ###########
