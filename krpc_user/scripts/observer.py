@@ -20,7 +20,7 @@ class Observer(object):
         self.nav_topic = rospy.get_param(
             '~navigation_topic', '/sensor_fusion/navigation')
         self.detection_topic = rospy.get_param(
-            '~detection_topic', '/aruco_detections')
+            '~detection_topic', '/glueckspilz/aruco')
 
         self.gt_path = rospy.get_param(
             '~ground_truth',
