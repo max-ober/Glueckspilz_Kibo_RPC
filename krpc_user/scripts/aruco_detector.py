@@ -77,7 +77,7 @@ class ArucoDetector:
         # ==========================================
 
         self.publisher = rospy.Publisher(
-            '/aruco_detections',
+            '/glueckspilz/aruco',
             MarkerDetectionArray,
             queue_size=10
         )
@@ -87,9 +87,9 @@ class ArucoDetector:
         # ==========================================
 
         self.image_publisher = rospy.Publisher(
-            '/aruco_detections/image',
-            Image,
-            queue_size=1
+        '/glueckspilz/aruco/image',
+        Image,
+        queue_size=1
         )
 
         # ==========================================
