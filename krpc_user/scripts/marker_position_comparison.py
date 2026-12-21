@@ -61,7 +61,7 @@ class ComparisonNode(object):
     def __init__(self):
         self.listener = tf.TransformListener()
         self.count = 0
-        rospy.Subscriber('/aruco_detections', MarkerDetectionArray,
+        rospy.Subscriber('/glueckspilz/aruco', MarkerDetectionArray,
                          self.callback, queue_size=10)
         rospy.loginfo("Comparing ArUco position with URDF/Gazebo ground truth.")
         rospy.spin()
