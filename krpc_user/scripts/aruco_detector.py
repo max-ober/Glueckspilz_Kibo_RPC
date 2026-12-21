@@ -495,7 +495,6 @@ class ArucoDetector:
                     pose.position.z,
                     reprojection_error
                 )
-                )
 
         # ------------------------------------------
         # Publish detection messages
