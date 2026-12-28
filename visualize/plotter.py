@@ -27,6 +27,6 @@ for filepath in files:
     axes[2].grid(True)
 
     plt.tight_layout()
-    plt.savefig(f"{name}.png", dpi=150)
+    plt.savefig(f"./visualize/plots/{name}.png", dpi=150)
 
 plt.show()
