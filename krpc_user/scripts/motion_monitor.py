@@ -10,12 +10,11 @@ class MotionMonitor:
     def __init__(self) -> None:
         rospy.init_node('motion_monitor')
         rospy.loginfo("motion_monitor started")
+
         # check if we are in speedtest mode
         speed_test = rospy.get_param("~speed_test", False)
         if not speed_test:
             return
-
-        
 
         # subscribers
         rospy.Subscriber("/glueckspilz/motion_monitor", MotionMeasurement, self.mm_callback)
