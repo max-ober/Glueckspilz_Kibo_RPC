@@ -32,7 +32,9 @@
 
   <node name="krpc_user" pkg="krpc_user" type="$(arg team_user_script)" output="screen">
     <param name="hold_time" value="1.2"/>
+    <param name="speed_test" value="true"/>
   </node>
 
   <node name="mover" pkg="krpc_user" type="mover.py" output="screen"/>
+  <node name="motion_monitor" pkg="krpc_user" type="motion_monitor.py" output="screen"/>
 </launch>
