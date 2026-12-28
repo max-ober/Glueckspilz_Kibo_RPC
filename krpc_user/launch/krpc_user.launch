@@ -36,4 +36,5 @@
   </node>
 
   <node name="mover" pkg="krpc_user" type="mover.py" output="screen"/>
+  <node name="motion_monitor" pkg="krpc_user" type="motion_monitor.py" output="screen"/>
 </launch>

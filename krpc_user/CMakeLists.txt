@@ -57,11 +57,10 @@ find_package(OpenCV REQUIRED)
 ##   * add every package in MSG_DEP_SET to generate_messages(DEPENDENCIES ...)
 
 ## Generate messages in the 'msg' folder
-# add_message_files(
-#   FILES
-#   Message1.msg
-#   Message2.msg
-# )
+add_message_files(
+  FILES
+  MotionMeasurement.msg
+)
 
 ## Generate services in the 'srv' folder
 # add_service_files(
@@ -144,6 +143,7 @@ catkin_install_python(PROGRAMS
   scripts/mover.py
   scripts/pathfinder.py
   scripts/reporter.py
+  scripts/motion_monitor.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 

@@ -2,6 +2,7 @@ import rospy
 import math
 from krpc_user.msg import move_to_targetGoal
 from geometry_msgs.msg import Pose
+from krpc_user.msg import MotionMeasurement
 
 # importing quaternion_from_euler is broken, replace with own method
 def quaternion_from_euler(roll, pitch, yaw):
@@ -42,7 +43,20 @@ def moveto(d, mover, offset = None):
         if mover.wait_for_result(rospy.Duration(0.2)):
             break
 
-def run_speed_test(mover):
+def get_name(i):
+    names = [
+        "X",
+        "Y",
+        "Z",
+        "RX",
+        "RY",
+        "RZ"
+    ]
+    if i % 2 == 0: a = "Pos "
+    else: a = "Neg "
+    return a + names[i // 2]
+
+def run_speed_test(mover, speed_test_pub):
     rospy.loginfo("Running movement test")
     half_pi = math.pi / 2
 
@@ -63,6 +77,10 @@ def run_speed_test(mover):
         [0, 0, 0, 0, 0, -half_pi]
     ]
 
-    for t in tests:
+    for i in range(len(tests)):
         moveto(start, mover)
-        moveto(t, mover, start)
+        speed_test_pub.publish(MotionMeasurement(action="start", measurement_name=get_name(i)))
+        moveto(tests[i], mover, start)
+        speed_test_pub.publish(MotionMeasurement(action="stop", measurement_name=get_name(i)))
+    speed_test_pub.publish(MotionMeasurement(action="save", measurement_name=get_name(i)))
+

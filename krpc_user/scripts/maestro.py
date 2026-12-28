@@ -11,7 +11,7 @@ from ib2_msgs.msg import Navigation
 from krpc_ib2_msgs.srv import MissionStart, MissionFinished, CheckPoints
 from platform_msgs.srv import StopProcessingUserNode, StopProcessingUserNodeResponse
 from ib2_msgs.msg import CtlCommandAction, CtlCommandGoal, CtlCommandResult, CtlStatusType
-from krpc_user.msg import move_to_targetAction, move_to_targetGoal
+from krpc_user.msg import move_to_targetAction, move_to_targetGoal, MotionMeasurement
 from krpc_ib2_msgs.msg import CheckpointPassedAction
 
 import json
@@ -121,7 +121,8 @@ class Maestro:
         # check if we are in speedtest mode
         speed_test = rospy.get_param("~speed_test", False)
         if speed_test:
-            run_speed_test(mover)
+            speed_test_pub = rospy.Publisher("/glueckspilz/motion_monitor", MotionMeasurement, queue_size=10)
+            run_speed_test(mover, speed_test_pub)
             return
 
         # follow calculated path to traverse all checkpoints
